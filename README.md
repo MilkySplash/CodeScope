@@ -69,6 +69,18 @@ CodeScope.ps1 test
 RESULT: PASS
 ```
 
+## Roadmap (ideas, not commitments)
+
+- **All-OS availability** (2026-12-19): make CodeScope usable beyond Windows.
+  - *Option A -- cheaper:* verify/patch for PowerShell 7 (`pwsh`), which runs on
+    Windows, Linux, and macOS; the script is plain .NET regex + file IO, mostly
+    portable already.
+  - *Option B -- full:* a C++ port as a standalone exe -- zero dependencies,
+    instant startup, embeddable in other tools. Corpus-first: port the 13 `test`
+    cases as the specification before writing any engine code.
+  - Either way, the 13-case corpus is the acceptance gate -- it encodes the
+    hard-won edge cases (block comments, raw strings, phantom defs, quoting).
+
 ## Origin
 
 Built out of necessity: three AI sessions died mid-task from context overflow
