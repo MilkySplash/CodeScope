@@ -1,0 +1,7 @@
+# Local working docs -- not part of the published tool
+memory-bank/
+
+# Scratch / generated
+*.log
+*.bak
+*.u8
