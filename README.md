@@ -10,7 +10,8 @@ is the failure mode. CodeScope makes the frugal path mechanical:
 > **size → map → grep → get** — never read a big file whole.
 
 - `size` — weigh files/dirs first: KB, token estimate, and an honest *verdict*
-  (`OK to read whole` / `EXCERPT-ONLY`)
+  (`OK to read whole` / `EXCERPT-ONLY`); directory scans also list the
+  EXCERPT-ONLY danger set, worst first
 - `map` — a symbol map of a file or project: names + exact line ranges, **no bodies**
 - `grep` — find *where* before reading *anywhere* (capped hits, optional context lines)
 - `get` — pull exact numbered lines, or one whole symbol body
@@ -18,6 +19,9 @@ is the failure mode. CodeScope makes the frugal path mechanical:
 - `head` / `tail` — big-file-safe first/last N lines (the build-log workflow)
 - `log` — normalize UTF-16 redirected logs to UTF-8 no BOM so the above read cleanly
 - `test` — built-in 13-case symbol-corpus self-check (run after ANY symbol-engine change)
+- `guard` — PICK UP safety net: writes `<project>\CONTEXT-GUARD.md` — the
+  pre-computed EXCERPT-ONLY deny-list (so rule-1 checks cost one small read)
+  plus the bank-lint verdict, delegated to `handoff.ps1 -LintOnly`; exit 1 = FAIL
 
 ## Requirements
 
@@ -28,6 +32,9 @@ is the failure mode. CodeScope makes the frugal path mechanical:
 ```powershell
 # Weigh before you read
 CodeScope.ps1 size src\
+
+# PICK UP safety net -- pre-computed deny-list manifest
+CodeScope.ps1 guard C:\path\to\project
 
 # Navigate a project in one cheap shot
 CodeScope.ps1 map src\ -OutFile map.txt

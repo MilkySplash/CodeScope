@@ -6,7 +6,8 @@ exact line ranges only on demand. Token estimate = chars / 4.
 
 Commands:
   CodeScope.ps1 size  <path...>                   Sizes + token estimates + verdict
-                                                 (dirs aggregate by extension)
+                                                 (dirs aggregate by extension, then list
+                                                  EXCERPT-ONLY files, worst first)
   CodeScope.ps1 map   <path> [-OutFile FILE] [-ext .py,.ts]  Symbol map: names + line ranges, NO bodies
   CodeScope.ps1 show  <file>                      Signatures-only view of one file
   CodeScope.ps1 get   <file> <START-END | symbol>  Print exact numbered lines or one symbol body
@@ -25,6 +26,12 @@ Commands:
                                                  strings, lua/ruby/python), PASS/FAIL
                                                  per case; positional 'verbose' dumps
                                                  the actual map on failure
+  CodeScope.ps1 guard <project-root> [-OutFile F] [-Bank <memory-bank-dir>]
+                                                 PICK UP safety net: writes CONTEXT-GUARD.md
+                                                 = EXCERPT-ONLY deny-list (pre-computed, so
+                                                 rule-1 checks cost one small read) + bank
+                                                 lint verdict delegated to handoff.ps1
+                                                 -LintOnly. Exit 1 = lint FAIL.
   CodeScope.ps1 help
 
 Typical workflow:  size -> map -> grep -> get   (never read a big file whole)
@@ -152,6 +159,7 @@ function Strip-CodeState($line, $inBlock, $raw) {
 function Split-Args([string[]]$argList) {
   $pos = New-Object System.Collections.ArrayList
   $oFile = $null
+  $bank = $null
   $exts = $null
   $ctx = @{ C = -1; A = -1; B = -1 }   # grep context lines (-1 = not given)
   for ($i = 0; $i -lt $argList.Count; $i++) {
@@ -162,6 +170,7 @@ function Split-Args([string[]]$argList) {
     # 2026-12-19 with a controlled repro). Any new flag must not prefix-match
     # Command/Rest or any common parameter.
     if (($argList[$i] -eq '-OutFile' -or $argList[$i] -eq '-out') -and $i + 1 -lt $argList.Count) { $oFile = $argList[$i + 1]; $i++ }
+    elseif ($argList[$i] -eq '-Bank' -and $i + 1 -lt $argList.Count) { $bank = $argList[$i + 1]; $i++ }
     elseif ($argList[$i] -eq '-Ctx' -and $i + 1 -lt $argList.Count) { $n = [int]$argList[$i + 1]; $ctx.C = $n; $ctx.A = $n; $ctx.B = $n; $i++ }
     elseif ($argList[$i] -in '-A', '-B' -and $i + 1 -lt $argList.Count) {
       $ctx[$argList[$i].Substring(1)] = [int]$argList[$i + 1]; $i++
@@ -176,7 +185,7 @@ function Split-Args([string[]]$argList) {
     }
     else { [void]$pos.Add($argList[$i]) }
   }
-  return @{ Pos = $pos; Out = $oFile; Exts = $exts; Ctx = $ctx }
+  return @{ Pos = $pos; Out = $oFile; Bank = $bank; Exts = $exts; Ctx = $ctx }
 }
 
 function Get-ScanFiles([string]$root, $exts, [bool]$includeExcluded = $false) {
@@ -370,6 +379,23 @@ function Invoke-HeadTail([string[]]$pos, [bool]$isTail) {
   }
 }
 
+# ---------------- danger list (shared by size + guard) ----------------
+# Files that must NEVER be read whole (Context-Budget rule 1: >= 60 KB OR >= 1,500
+# lines). Binaries skipped (read_files refuses them anyway). Line-count failures
+# (exotic encodings) fall back to the size check only. Worst-first by KB.
+function Get-DangerFiles([string]$root) {
+  $out = New-Object System.Collections.ArrayList
+  foreach ($f in @(Get-ScanFiles $root $null)) {
+    if ($f.Extension -and $script:BinExts -contains $f.Extension.ToLowerInvariant()) { continue }
+    $lines = -1
+    if ($f.Length -lt 60MB) { try { $lines = ([IO.File]::ReadAllLines($f.FullName)).Count } catch { $lines = -1 } }
+    if ($f.Length -ge 60KB -or $lines -ge 1500) {
+      [void]$out.Add([pscustomobject]@{ Path = $f.FullName; KB = [math]::Round($f.Length / 1KB); Lines = $lines })
+    }
+  }
+  return @($out | Sort-Object KB -Descending)
+}
+
 # ---------------- size ----------------
 function Invoke-Size([string[]]$paths) {
   foreach ($p in $paths) {
@@ -382,6 +408,15 @@ function Invoke-Size([string[]]$paths) {
           $sum = ($_.Group | Measure-Object Length -Sum).Sum
           '{0,-10} {1,6} files {2,9:N0} KB  ~{3} tok' -f $_.Name, $_.Count, ($sum / 1KB), (Format-Tok $sum)
         }
+      $danger = @(Get-DangerFiles $p)
+      if ($danger.Count -gt 0) {
+        Write-Output ('-- EXCERPT-ONLY ({0}) -- never read whole; map + grep + get only:' -f $danger.Count)
+        $danger | Select-Object -First 25 | ForEach-Object {
+          Write-Output ('   {0}  {1} lines, {2:N0} KB' -f $_.Path, $_.Lines, $_.KB)
+        }
+        if ($danger.Count -gt 25) { Write-Output ('   ... +{0} more (run: CodeScope.ps1 guard {1} for the full manifest)' -f ($danger.Count - 25), $p) }
+      }
+      else { Write-Output '-- no EXCERPT-ONLY files (all under 60 KB / 1,500 lines)' }
     }
     else {
       # Don't ReadAllLines on giant binaries/logs (6+ GB files exist in the wild)
@@ -625,6 +660,86 @@ function Invoke-Test([string[]]$pos) {
   if ($fail -gt 0) { Write-Output 'RESULT: FAIL' } else { Write-Output 'RESULT: PASS' }
 }
 
+# ---------------- guard ----------------
+# PICK UP safety net (Context-Budget rules 1+5): pre-computes the EXCERPT-ONLY
+# deny-list so rule-1 checks cost ONE small manifest read at session start.
+# Bank checks are DELEGATED to handoff.ps1 -LintOnly (the blocking gate lives
+# there -- no duplicated check logic, single home).
+function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
+  if ($pos.Count -lt 1) { Write-Output 'usage: CodeScope.ps1 guard <project-root> [-OutFile FILE] [-Bank <memory-bank-dir>]'; return }
+  if (-not (Test-Path -LiteralPath $pos[0])) { Write-Output ("MISSING: {0}" -f $pos[0]); return }
+  $rootItem = Get-Item -LiteralPath $pos[0]
+  $rootFull = $rootItem.FullName
+  $isDir = $rootItem.PSIsContainer
+
+  $danger = @(Get-DangerFiles $rootFull)
+
+  $bank = if ($bankArg) { $bankArg } else { Join-Path $rootFull 'memory-bank' }
+  $lintLines = @()
+  $lintFail = $false
+  $bankNote = ''
+  if (-not $isDir) { $bankNote = 'project root is a file -- bank lint skipped' }
+  elseif (-not (Test-Path -LiteralPath (Join-Path $bank 'ticket.md'))) { $bankNote = ('no ticket.md under ' + $bank + ' -- bank lint skipped') }
+  else {
+    $handoff = Join-Path $PSScriptRoot 'handoff.ps1'
+    if (-not (Test-Path -LiteralPath $handoff)) { $bankNote = 'handoff.ps1 not found beside CodeScope.ps1 -- bank lint skipped' }
+    else {
+      try {
+        $lintLines = @(& $handoff -Bank $bank -LintOnly *>&1 | ForEach-Object { [string]$_ })
+        $lintFail = ($LASTEXITCODE -ne 0)
+      }
+      catch { $bankNote = ('bank lint errored: ' + $_.Exception.Message); $lintFail = $true }
+    }
+  }
+
+  $verdict = if ($lintFail) { 'FAIL (bank lint -- slim/fix FIRST, Context-Budget rule 5)' } else { 'PASS' }
+  $now = Get-Date -Format 'yyyy-MM-dd HH:mm'
+
+  $md = New-Object System.Collections.ArrayList
+  [void]$md.Add(('# CONTEXT-GUARD -- ' + $rootFull))
+  [void]$md.Add('')
+  [void]$md.Add(('> Generated ' + $now + ' by `CodeScope.ps1 guard` -- regenerate when the tree changes materially.'))
+  [void]$md.Add(('> **Verdict: ' + $verdict + '**  |  deny-list: ' + $danger.Count + ' file(s)'))
+  [void]$md.Add('')
+  [void]$md.Add('## EXCERPT-ONLY deny-list -- NEVER read whole (Context-Budget rule 1)')
+  [void]$md.Add('Use `map` + `grep` + `get` (or `head`/`tail` for logs). Everything else is under 60 KB / 1,500 lines.')
+  [void]$md.Add('')
+  if ($danger.Count -gt 0) {
+    [void]$md.Add('| file | lines | KB |')
+    [void]$md.Add('|---|---:|---:|')
+    foreach ($d in $danger) {
+      $rel = if ($isDir -and $d.Path.Length -gt $rootFull.Length) { $d.Path.Substring($rootFull.Length + 1) } else { $d.Path }
+      [void]$md.Add(('| ' + $rel + ' | ' + $d.Lines + ' | ' + $d.KB + ' |'))
+    }
+  }
+  else {
+    [void]$md.Add('(none -- every scanned file is under 60 KB / 1,500 lines)')
+  }
+  [void]$md.Add('')
+  [void]$md.Add('## Bank lint (blocking gate stays at HAND OFF: handoff.ps1 -LintOnly)')
+  [void]$md.Add('')
+  if ($bankNote) { [void]$md.Add($bankNote) }
+  else { foreach ($l in $lintLines) { [void]$md.Add('> ' + $l) } }
+
+  $text = [string]::Join("`n", $md.ToArray()) + "`n"
+  $dest = if ($oFile) {
+    if ([IO.Path]::IsPathRooted($oFile)) { $oFile } else { Join-Path (Get-Location) $oFile }
+  }
+  elseif ($isDir) { Join-Path $rootFull 'CONTEXT-GUARD.md' }
+  else { Join-Path $rootItem.DirectoryName 'CONTEXT-GUARD.md' }
+  [IO.File]::WriteAllText($dest, $text, (New-Object Text.UTF8Encoding($false)))
+
+  $lintState = if ($bankNote) { 'skipped' } elseif ($lintFail) { 'FAIL' } else { 'green' }
+  Write-Output ('guard: {0} EXCERPT-ONLY file(s) | bank lint: {1}' -f $danger.Count, $lintState)
+  Write-Output ('manifest -> ' + $dest)
+  if ($lintFail) {
+    Write-Output 'GUARD: FAIL -- bank over budget or integrity broken; slim/fix FIRST.'
+    exit 1
+  }
+  Write-Output 'GUARD: PASS'
+  exit 0
+}
+
 # ---------------- dispatch ----------------
 $parsed = Split-Args $Rest
 switch ($Command.ToLowerInvariant()) {
@@ -637,5 +752,6 @@ switch ($Command.ToLowerInvariant()) {
   'grep' { Invoke-Grep $parsed.Pos.ToArray() $parsed.Exts $parsed.Ctx $parsed.Out }
   'log'  { Invoke-Log $parsed.Pos.ToArray() $parsed.Out }
   'test' { Invoke-Test $parsed.Pos.ToArray() }
+  'guard' { Invoke-Guard $parsed.Pos.ToArray() $parsed.Out $parsed.Bank }
   default { Show-Usage }
 }
