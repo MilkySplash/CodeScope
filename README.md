@@ -20,8 +20,10 @@ is the failure mode. CodeScope makes the frugal path mechanical:
 - `log` — normalize UTF-16 redirected logs to UTF-8 no BOM so the above read cleanly
 - `test` — built-in 13-case symbol-corpus self-check (run after ANY symbol-engine change)
 - `guard` — PICK UP safety net: writes `<project>\CONTEXT-GUARD.md` — the
-  pre-computed EXCERPT-ONLY deny-list (so rule-1 checks cost one small read)
-  plus the bank-lint verdict, delegated to `handoff.ps1 -LintOnly`; exit 1 = FAIL
+  pre-computed EXCERPT-ONLY deny-list (text threats only; binaries/model
+  weights collapse into one summary line -- so rule-1 checks cost one small
+  read) plus the bank-lint verdict, delegated to `handoff.ps1 -LintOnly`;
+  exit 1 = FAIL
 
 ## Requirements
 

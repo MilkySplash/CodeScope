@@ -380,20 +380,37 @@ function Invoke-HeadTail([string[]]$pos, [bool]$isTail) {
 }
 
 # ---------------- danger list (shared by size + guard) ----------------
-# Files that must NEVER be read whole (Context-Budget rule 1: >= 60 KB OR >= 1,500
-# lines). Binaries skipped (read_files refuses them anyway). Line-count failures
-# (exotic encodings) fall back to the size check only. Worst-first by KB.
+# Text files that must NEVER be read whole (Context-Budget rule 1: >= 60 KB OR
+# >= 1,500 lines). Known binaries skipped. Files that can't be line-counted
+# (>= 60 MB, or ReadAllLines failure) go to a separate NON-TEXT bucket: they
+# can't flood context as text, so they get ONE summary line instead of deny-list
+# rows (real-tree finding 2026-12-22: 24 of 34 rows were model binaries,
+# drowning the ~10 real text threats). Worst-first by KB within each bucket.
+function Format-SizeKB([double]$kb) {
+  if ($kb -ge 1MB) { return ('{0:N1} GB' -f ($kb / 1MB)) }
+  if ($kb -ge 1KB) { return ('{0:N0} MB' -f ($kb / 1KB)) }
+  return ('{0:N0} KB' -f $kb)
+}
 function Get-DangerFiles([string]$root) {
-  $out = New-Object System.Collections.ArrayList
+  $danger = New-Object System.Collections.ArrayList
+  $nonText = New-Object System.Collections.ArrayList
   foreach ($f in @(Get-ScanFiles $root $null)) {
     if ($f.Extension -and $script:BinExts -contains $f.Extension.ToLowerInvariant()) { continue }
     $lines = -1
     if ($f.Length -lt 60MB) { try { $lines = ([IO.File]::ReadAllLines($f.FullName)).Count } catch { $lines = -1 } }
+    if ($lines -lt 0) {
+      # Uncountable: huge file or unreadable as text -- not a text-context threat.
+      if ($f.Length -ge 60KB) { [void]$nonText.Add([pscustomobject]@{ Path = $f.FullName; KB = [math]::Round($f.Length / 1KB) }) }
+      continue
+    }
     if ($f.Length -ge 60KB -or $lines -ge 1500) {
-      [void]$out.Add([pscustomobject]@{ Path = $f.FullName; KB = [math]::Round($f.Length / 1KB); Lines = $lines })
+      [void]$danger.Add([pscustomobject]@{ Path = $f.FullName; KB = [math]::Round($f.Length / 1KB); Lines = $lines })
     }
   }
-  return @($out | Sort-Object KB -Descending)
+  return [pscustomobject]@{
+    Danger  = @($danger | Sort-Object KB -Descending)
+    NonText = @($nonText | Sort-Object KB -Descending)
+  }
 }
 
 # ---------------- size ----------------
@@ -408,7 +425,8 @@ function Invoke-Size([string[]]$paths) {
           $sum = ($_.Group | Measure-Object Length -Sum).Sum
           '{0,-10} {1,6} files {2,9:N0} KB  ~{3} tok' -f $_.Name, $_.Count, ($sum / 1KB), (Format-Tok $sum)
         }
-      $danger = @(Get-DangerFiles $p)
+      $res = Get-DangerFiles $p
+      $danger = @($res.Danger)
       if ($danger.Count -gt 0) {
         Write-Output ('-- EXCERPT-ONLY ({0}) -- never read whole; map + grep + get only:' -f $danger.Count)
         $danger | Select-Object -First 25 | ForEach-Object {
@@ -417,6 +435,9 @@ function Invoke-Size([string[]]$paths) {
         if ($danger.Count -gt 25) { Write-Output ('   ... +{0} more (run: CodeScope.ps1 guard {1} for the full manifest)' -f ($danger.Count - 25), $p) }
       }
       else { Write-Output '-- no EXCERPT-ONLY files (all under 60 KB / 1,500 lines)' }
+      if (@($res.NonText).Count -gt 0) {
+        Write-Output ('-- non-text/huge excluded: {0} file(s), largest {1} (never read as text)' -f @($res.NonText).Count, (Format-SizeKB @($res.NonText)[0].KB))
+      }
     }
     else {
       # Don't ReadAllLines on giant binaries/logs (6+ GB files exist in the wild)
@@ -672,7 +693,9 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
   $rootFull = $rootItem.FullName
   $isDir = $rootItem.PSIsContainer
 
-  $danger = @(Get-DangerFiles $rootFull)
+  $res = Get-DangerFiles $rootFull
+  $danger = @($res.Danger)
+  $nonText = @($res.NonText)
 
   $bank = if ($bankArg) { $bankArg } else { Join-Path $rootFull 'memory-bank' }
   $lintLines = @()
@@ -699,7 +722,7 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
   [void]$md.Add(('# CONTEXT-GUARD -- ' + $rootFull))
   [void]$md.Add('')
   [void]$md.Add(('> Generated ' + $now + ' by `CodeScope.ps1 guard` -- regenerate when the tree changes materially.'))
-  [void]$md.Add(('> **Verdict: ' + $verdict + '**  |  deny-list: ' + $danger.Count + ' file(s)'))
+  [void]$md.Add(('> **Verdict: ' + $verdict + '**  |  deny-list: ' + $danger.Count + ' file(s)  |  non-text excluded: ' + $nonText.Count))
   [void]$md.Add('')
   [void]$md.Add('## EXCERPT-ONLY deny-list -- NEVER read whole (Context-Budget rule 1)')
   [void]$md.Add('Use `map` + `grep` + `get` (or `head`/`tail` for logs). Everything else is under 60 KB / 1,500 lines.')
@@ -714,6 +737,11 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
   }
   else {
     [void]$md.Add('(none -- every scanned file is under 60 KB / 1,500 lines)')
+  }
+  if ($nonText.Count -gt 0) {
+    [void]$md.Add('')
+    [void]$md.Add('## Non-text / huge files (excluded from deny-list)')
+    [void]$md.Add(('{0} file(s), largest {1} -- model weights, archives, binaries. Not text: read_files cannot use them as text; never attempt.' -f $nonText.Count, (Format-SizeKB $nonText[0].KB)))
   }
   [void]$md.Add('')
   [void]$md.Add('## Bank lint (blocking gate stays at HAND OFF: handoff.ps1 -LintOnly)')
@@ -730,7 +758,7 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
   [IO.File]::WriteAllText($dest, $text, (New-Object Text.UTF8Encoding($false)))
 
   $lintState = if ($bankNote) { 'skipped' } elseif ($lintFail) { 'FAIL' } else { 'green' }
-  Write-Output ('guard: {0} EXCERPT-ONLY file(s) | bank lint: {1}' -f $danger.Count, $lintState)
+  Write-Output ('guard: {0} EXCERPT-ONLY file(s) | non-text: {1} | bank lint: {2}' -f $danger.Count, $nonText.Count, $lintState)
   Write-Output ('manifest -> ' + $dest)
   if ($lintFail) {
     Write-Output 'GUARD: FAIL -- bank over budget or integrity broken; slim/fix FIRST.'
