@@ -5,3 +5,4 @@ memory-bank/
 *.log
 *.bak
 *.u8
+CONTEXT-GUARD.md
