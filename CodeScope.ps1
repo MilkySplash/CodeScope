@@ -26,12 +26,17 @@ Commands:
                                                  strings, lua/ruby/python), PASS/FAIL
                                                  per case; positional 'verbose' dumps
                                                  the actual map on failure
-  CodeScope.ps1 guard <project-root> [-OutFile F] [-Bank <memory-bank-dir>]
+  CodeScope.ps1 guard <project-root> [-OutFile F] [-Bank <memory-bank-dir>] [-ForeignSchema]
                                                  PICK UP safety net: writes CONTEXT-GUARD.md
                                                  = EXCERPT-ONLY deny-list (pre-computed, so
                                                  rule-1 checks cost one small read) + bank
                                                  lint verdict delegated to handoff.ps1
                                                  -LintOnly. Exit 1 = lint FAIL.
+                                                 -ForeignSchema (T8): forwards the switch
+                                                 to handoff.ps1 for foreign-schema banks
+                                                 (e.g. sylvara: ACTIVE_CONTEXT.md, no
+                                                 ticket.md). Explicit opt-in, never
+                                                 auto-detected -- same contract as T7.
   CodeScope.ps1 help
 
 Typical workflow:  size -> map -> grep -> get   (never read a big file whole)
@@ -160,6 +165,7 @@ function Split-Args([string[]]$argList) {
   $pos = New-Object System.Collections.ArrayList
   $oFile = $null
   $bank = $null
+  $foreign = $false
   $exts = $null
   $ctx = @{ C = -1; A = -1; B = -1 }   # grep context lines (-1 = not given)
   for ($i = 0; $i -lt $argList.Count; $i++) {
@@ -171,6 +177,7 @@ function Split-Args([string[]]$argList) {
     # Command/Rest or any common parameter.
     if (($argList[$i] -eq '-OutFile' -or $argList[$i] -eq '-out') -and $i + 1 -lt $argList.Count) { $oFile = $argList[$i + 1]; $i++ }
     elseif ($argList[$i] -eq '-Bank' -and $i + 1 -lt $argList.Count) { $bank = $argList[$i + 1]; $i++ }
+    elseif ($argList[$i] -eq '-ForeignSchema') { $foreign = $true }   # switch, no value (exact match: no prefix-resolve risk)
     elseif ($argList[$i] -eq '-Ctx' -and $i + 1 -lt $argList.Count) { $n = [int]$argList[$i + 1]; $ctx.C = $n; $ctx.A = $n; $ctx.B = $n; $i++ }
     elseif ($argList[$i] -in '-A', '-B' -and $i + 1 -lt $argList.Count) {
       $ctx[$argList[$i].Substring(1)] = [int]$argList[$i + 1]; $i++
@@ -185,7 +192,7 @@ function Split-Args([string[]]$argList) {
     }
     else { [void]$pos.Add($argList[$i]) }
   }
-  return @{ Pos = $pos; Out = $oFile; Bank = $bank; Exts = $exts; Ctx = $ctx }
+  return @{ Pos = $pos; Out = $oFile; Bank = $bank; Foreign = $foreign; Exts = $exts; Ctx = $ctx }
 }
 
 function Get-ScanFiles([string]$root, $exts, [bool]$includeExcluded = $false) {
@@ -686,8 +693,8 @@ function Invoke-Test([string[]]$pos) {
 # deny-list so rule-1 checks cost ONE small manifest read at session start.
 # Bank checks are DELEGATED to handoff.ps1 -LintOnly (the blocking gate lives
 # there -- no duplicated check logic, single home).
-function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
-  if ($pos.Count -lt 1) { Write-Output 'usage: CodeScope.ps1 guard <project-root> [-OutFile FILE] [-Bank <memory-bank-dir>]'; return }
+function Invoke-Guard([string[]]$pos, $oFile, $bankArg, $foreign) {
+  if ($pos.Count -lt 1) { Write-Output 'usage: CodeScope.ps1 guard <project-root> [-OutFile FILE] [-Bank <memory-bank-dir>] [-ForeignSchema]'; return }
   if (-not (Test-Path -LiteralPath $pos[0])) { Write-Output ("MISSING: {0}" -f $pos[0]); return }
   $rootItem = Get-Item -LiteralPath $pos[0]
   $rootFull = $rootItem.FullName
@@ -702,13 +709,15 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
   $lintFail = $false
   $bankNote = ''
   if (-not $isDir) { $bankNote = 'project root is a file -- bank lint skipped' }
-  elseif (-not (Test-Path -LiteralPath (Join-Path $bank 'ticket.md'))) { $bankNote = ('no ticket.md under ' + $bank + ' -- bank lint skipped') }
+  elseif (-not $foreign -and -not (Test-Path -LiteralPath (Join-Path $bank 'ticket.md'))) { $bankNote = ('no ticket.md under ' + $bank + ' -- bank lint skipped') }
   else {
     $handoff = Join-Path $PSScriptRoot 'handoff.ps1'
     if (-not (Test-Path -LiteralPath $handoff)) { $bankNote = 'handoff.ps1 not found beside CodeScope.ps1 -- bank lint skipped' }
     else {
       try {
-        $lintLines = @(& $handoff -Bank $bank -LintOnly *>&1 | ForEach-Object { [string]$_ })
+        # -ForeignSchema (T8) forwards the T7 opt-in to handoff.ps1; never auto-detected.
+        if ($foreign) { $lintLines = @(& $handoff -Bank $bank -LintOnly -ForeignSchema *>&1 | ForEach-Object { [string]$_ }) }
+        else { $lintLines = @(& $handoff -Bank $bank -LintOnly *>&1 | ForEach-Object { [string]$_ }) }
         $lintFail = ($LASTEXITCODE -ne 0)
       }
       catch { $bankNote = ('bank lint errored: ' + $_.Exception.Message); $lintFail = $true }
@@ -744,7 +753,9 @@ function Invoke-Guard([string[]]$pos, $oFile, $bankArg) {
     [void]$md.Add(('{0} file(s), largest {1} -- model weights, archives, binaries. Not text: read_files cannot use them as text; never attempt.' -f $nonText.Count, (Format-SizeKB $nonText[0].KB)))
   }
   [void]$md.Add('')
-  [void]$md.Add('## Bank lint (blocking gate stays at HAND OFF: handoff.ps1 -LintOnly)')
+  $lintHeading = '## Bank lint (blocking gate stays at HAND OFF: handoff.ps1 -LintOnly'
+  if ($foreign) { $lintHeading += ' -ForeignSchema' }
+  [void]$md.Add($lintHeading + ')')
   [void]$md.Add('')
   if ($bankNote) { [void]$md.Add($bankNote) }
   else { foreach ($l in $lintLines) { [void]$md.Add('> ' + $l) } }
@@ -780,6 +791,6 @@ switch ($Command.ToLowerInvariant()) {
   'grep' { Invoke-Grep $parsed.Pos.ToArray() $parsed.Exts $parsed.Ctx $parsed.Out }
   'log'  { Invoke-Log $parsed.Pos.ToArray() $parsed.Out }
   'test' { Invoke-Test $parsed.Pos.ToArray() }
-  'guard' { Invoke-Guard $parsed.Pos.ToArray() $parsed.Out $parsed.Bank }
+  'guard' { Invoke-Guard $parsed.Pos.ToArray() $parsed.Out $parsed.Bank $parsed.Foreign }
   default { Show-Usage }
 }
