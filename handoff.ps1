@@ -1,4 +1,4 @@
-<#
+﻿<#
 handoff.ps1 -- mechanizes the HAND OFF step of the Memory-Bank protocol (W1+W2, audit 2026-12-20).
 The narrative stays with Cline; the mechanics live here. Wraps existing tools:
 
@@ -58,9 +58,10 @@ param(
   [switch]$Index,
   [switch]$Commit,
   [string]$CommitMsg = 'handoff',
-  [string]$RulesDir = 'C:\Users\jonat\Documents\Cline\Rules'
+  [string]$RulesDir
 )
 $ErrorActionPreference = 'Stop'
+if (-not $RulesDir) { $RulesDir = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'Rules' }
 $script:fails = 0
 $Bank = (Get-Item -LiteralPath $Bank).FullName   # normalize; throws if missing
 $tk = Join-Path $Bank 'ticket.md'

@@ -56,7 +56,7 @@ $ErrorActionPreference = 'Stop'
 
 # Dirs never scanned/mapped/grepped (noise, vendored code, build output)
 # NOTE: venv pattern is \.venv-anything / venv-anything (llm-harness has .venv-ml, 36k files!)
-$script:ExcludeDirs = '\\(node_modules|\.git|\.?venv[^\\]*|env|site-packages|__pycache__|\.tox|\.mypy_cache|\.pytest_cache|build|dist|target|out|obj|bin|debug|release|x64|\.next|\.idea|\.vs|third_party|vendor|\.gradle|\.egg-info)(\\|$)'
+$script:ExcludeDirs = '[\\/](node_modules|\.git|\.?venv[^\\/]*|env|site-packages|__pycache__|\.tox|\.mypy_cache|\.pytest_cache|build|dist|target|out|obj|bin|debug|release|x64|\.next|\.idea|\.vs|third_party|vendor|\.gradle|\.egg-info)([\\/]|$)'
 # Extensions treated as text when grep has no -ext filter
 $script:TextExts = @('.py', '.pyi', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx', '.cu', '.cs', '.java', '.rs', '.go', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.ps1', '.psm1', '.md', '.markdown', '.json', '.txt', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.xml', '.html', '.css', '.scss', '.sql', '.bat', '.cmake', '.log', '.lua', '.rb')
 # Binary extensions: never line-counted or symbol-mapped
@@ -324,7 +324,7 @@ function Render-Map($files, [string]$rootFull) {
   foreach ($f in $files) {
     $rel = $f.FullName
     if ($rootFull -and $f.FullName.Length -gt $rootFull.Length) {
-      $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\')
+      $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\', '/')
     }
     $fi = Get-Item -LiteralPath $f.FullName
     $ext = $fi.Extension.ToLowerInvariant()
@@ -461,7 +461,7 @@ function Invoke-Map([string[]]$pos, $oFile, $exts) {
   $root = $pos[0]
   if (-not (Test-Path -LiteralPath $root)) { Write-Output ("MISSING: {0}" -f $root); return }
   $rootFull = ''
-  if ((Get-Item -LiteralPath $root).PSIsContainer) { $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\' }
+  if ((Get-Item -LiteralPath $root).PSIsContainer) { $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar }
   $files = @(Get-ScanFiles $root $exts | Sort-Object FullName)
   if ($files.Count -eq 0) { Write-Output 'no files matched'; return }
   $text = Render-Map $files $rootFull
@@ -624,7 +624,7 @@ function Invoke-Test([string[]]$pos) {
   # NOTE: verbose is POSITIONAL, not -Verbose: '-Verbose' prefix-resolves
   # against common parameters before $Rest binding (the -C incident species).
   $verbose = @($pos | Where-Object { $_ -ieq 'verbose' }).Count -gt 0
-  $tmp = Join-Path $env:TEMP ('codescope_test_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+  $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('codescope_test_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
   New-Item -ItemType Directory -Force $tmp | Out-Null
   $cases = @(
     @{ Name = 'c-simple'; File = 't1.c'; Expect = @{ foo = '1-3' }

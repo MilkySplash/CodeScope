@@ -51,6 +51,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Cross-platform child shell (pwsh on Linux, powershell on Windows)
+$PwshExe = $(if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' })
 $script:failed = 0
 
 function Write-Head([string]$t) { Write-Host ('== ' + $t + ' ==') }
@@ -129,13 +132,15 @@ function Invoke-Tool([string]$script, [string[]]$toolArgs) {
   # ARRAY binds positionally (that turned '-Bank' into a PATH), and a child
   # process gives a reliable ExitCode plus captured stdout/stderr.
   if (-not (Test-Path -LiteralPath $script)) { throw ('tool not found: ' + $script) }
-  $tmpOut = Join-Path $env:TEMP ('banktool_' + [System.IO.Path]::GetRandomFileName() + '.out')
-  $tmpErr = Join-Path $env:TEMP ('banktool_' + [System.IO.Path]::GetRandomFileName() + '.err')
+  $tmpOut = Join-Path ([System.IO.Path]::GetTempPath()) ('banktool_' + [System.IO.Path]::GetRandomFileName() + '.out')
+  $tmpErr = Join-Path ([System.IO.Path]::GetTempPath()) ('banktool_' + [System.IO.Path]::GetRandomFileName() + '.err')
   try {
     $cliArgs = @('-ExecutionPolicy', 'Bypass', '-File', ('"' + $script + '"'))
     $cliArgs += ($toolArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
-    $p = Start-Process -FilePath 'powershell' -ArgumentList $cliArgs -WindowStyle Hidden -Wait -PassThru `
-      -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr
+    # -WindowStyle is Windows-only; splat so the parameter is only passed there.
+    $sp = @{ FilePath = $PwshExe; ArgumentList = $cliArgs; Wait = $true; PassThru = $true; RedirectStandardOutput = $tmpOut; RedirectStandardError = $tmpErr }
+    if (-not $IsLinux -and -not $IsMacOS) { $sp['WindowStyle'] = 'Hidden' }
+    $p = Start-Process @sp
     $lines = @()
     foreach ($f in @($tmpOut, $tmpErr)) {
       if (Test-Path -LiteralPath $f) { $lines += @(Get-Content -LiteralPath $f) }
@@ -233,8 +238,8 @@ function Do-Backup($cfg) {
   # Drop any root already covered by an earlier one (e.g. a toolkit bank that
   # lives inside the Cline tree) -- no duplicated payloads in the zip.
   $roots = @($roots | Where-Object {
-    $r = $_.TrimEnd('\')
-    -not (@($roots | Where-Object { $o = $_.TrimEnd('\'); ($o -ne $r) -and $r.StartsWith($o + '\') }).Count)
+    $r = $_.TrimEnd('\', '/') -replace '\\', '/'
+    -not (@($roots | Where-Object { $o = $_.TrimEnd('\', '/') -replace '\\', '/'; ($o -ne $r) -and $r.StartsWith($o + '/') }).Count)
   })
 
   $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -243,7 +248,7 @@ function Do-Backup($cfg) {
 
   # Stage into TEMP (outside every source tree) so excludes apply and the zip
   # never contains itself. Removed in the finally block -- leave the scene clean.
-  $stage = Join-Path $env:TEMP ('bankstage_' + $stamp)
+  $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('bankstage_' + $stamp)
   if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
@@ -255,10 +260,15 @@ function Do-Backup($cfg) {
       $dest = Join-Path $stage $tag
       New-Item -ItemType Directory -Force -Path $dest | Out-Null
       Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
-        $p = $_.FullName
-        -not (@($cfg.Exclude | Where-Object { $p -like ('*' + $_) }).Count)
+        # Normalize separators on BOTH sides (Windows backslash patterns like
+        # \.git\ must also match POSIX '/' paths) and wrap each pattern with '*'
+        # on both ends -- they are directory markers, so a bare pattern matches
+        # no file. (13.78: backslash patterns never matched on Linux -- fixed.)
+        $p = $_.FullName -replace '\\', '/'
+        -not (@($cfg.Exclude | Where-Object { $p -like ('*' + ($_ -replace '\\', '/') + '*') }).Count)
       } | ForEach-Object {
-        $target = Join-Path $dest ($_.FullName.Substring($root.Length).TrimStart('\'))
+        $rel = ($_.FullName.Substring($root.Length) -replace '\\', '/').TrimStart('/')
+        $target = Join-Path $dest $rel
         $td = Split-Path $target -Parent
         if (-not (Test-Path -LiteralPath $td)) { New-Item -ItemType Directory -Force -Path $td | Out-Null }
         Copy-Item -LiteralPath $_.FullName -Destination $target -Force
@@ -268,7 +278,11 @@ function Do-Backup($cfg) {
 
     Write-Head 'backup'
     if ($count -eq 0) { Write-Bad 'nothing staged -- refusing to write an empty zip'; return }
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal -Force
+    # ZipFile::CreateFromDirectory, not Compress-Archive: on Linux pwsh the latter
+    # silently skips dot-files/dot-dirs (verified 2026-12-24: 307 .git files staged,
+    # 0 zipped -> the entry-count verify caught it). CreateFromDirectory takes the
+    # whole staged tree on every platform; config excludes already pruned it.
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
     # VERIFY the artifact -- never trust the write (13.68 lesson).
     $z = [System.IO.Compression.ZipFile]::OpenRead($zip)

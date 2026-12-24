@@ -1,24 +1,21 @@
-{
-  "_comment": "Active-bank registry for bank.ps1. A new project = scaffold its bank + add ONE entry to banks[]. Paths are absolute; 'bank' is optional and defaults to <project>\\memory-bank. 'schema' is 'canonical' (default) or 'foreign' (opt-in -- see handoff.ps1 -ForeignSchema). NEVER add a project to bank.ps1 itself.",
-  "backupDir": "C:\\Users\\jonat\\Documents\\Cline-backups",
-  "backupExclude": ["\\.git\\", "\\node_modules\\", "\\build\\", "__pycache__"],
-  "toolkits": {
-    "contextToolkit": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\context-toolkit",
-    "projectToolkit": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\project-toolkit"
-  },
+﻿{
+  "_comment": "Active-bank registry for bank.ps1. A new project = scaffold its bank + add ONE entry to banks[]. Paths are absolute; 'bank' is optional and defaults to <project>\\memory-bank. 'schema' is 'canonical' (default) or 'foreign' (opt-in -- see handoff.ps1 -ForeignSchema). NEVER add a project to bank.ps1 itself. backupExclude patterns use forward slashes -- bank.ps1 normalizes path separators on both sides, so they match on Windows and Linux alike.",
+  "_linux_note": "LINUX MIGRATION COPY (2026-12-24) of the Windows Cline setup. BEFORE FIRST USE set the absolute Linux paths: backupDir and each banks[].project. bank.ps1 does NOT expand ~ or environment variables, so use absolute paths. The toolkits block was REMOVED on purpose: bank.ps1 auto-resolves toolkit folders from its own location, so nothing to set there. The llm-harness entry was re-added 2026-12-24 after the Linux port (venv-ml + CMake build rebuilt on this box).",
+  "backupDir": "/home/anon/Cline-backups",
+  "backupExclude": ["/.git/", "/node_modules/", "/build/", "__pycache__"],
   "budgets": {
     "activeContextKB": 15,
     "ticketLines": 60
   },
   "banks": [
     {
-      "name": "llm-harness",
-      "project": "C:\\Users\\jonat\\.cline\\data\\workspaces\\chat\\llm-harness",
+      "name": "project-toolkit",
+      "project": "/home/anon/Cline/Tools/project-toolkit",
       "schema": "canonical"
     },
     {
-      "name": "project-toolkit",
-      "project": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\project-toolkit",
+      "name": "llm-harness",
+      "project": "/home/anon/Git/llm-harness",
       "schema": "canonical"
     }
   ]
