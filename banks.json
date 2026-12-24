@@ -1,0 +1,25 @@
+{
+  "_comment": "Active-bank registry for bank.ps1. A new project = scaffold its bank + add ONE entry to banks[]. Paths are absolute; 'bank' is optional and defaults to <project>\\memory-bank. 'schema' is 'canonical' (default) or 'foreign' (opt-in -- see handoff.ps1 -ForeignSchema). NEVER add a project to bank.ps1 itself.",
+  "backupDir": "C:\\Users\\jonat\\Documents\\Cline-backups",
+  "backupExclude": ["\\.git\\", "\\node_modules\\", "\\build\\", "__pycache__"],
+  "toolkits": {
+    "contextToolkit": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\context-toolkit",
+    "projectToolkit": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\project-toolkit"
+  },
+  "budgets": {
+    "activeContextKB": 15,
+    "ticketLines": 60
+  },
+  "banks": [
+    {
+      "name": "llm-harness",
+      "project": "C:\\Users\\jonat\\.cline\\data\\workspaces\\chat\\llm-harness",
+      "schema": "canonical"
+    },
+    {
+      "name": "project-toolkit",
+      "project": "C:\\Users\\jonat\\Documents\\Cline\\Tools\\project-toolkit",
+      "schema": "canonical"
+    }
+  ]
+}
