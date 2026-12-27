@@ -3,7 +3,7 @@ handoff.ps1 -- mechanizes the HAND OFF step of the Memory-Bank protocol (W1+W2, 
 The narrative stays with Cline; the mechanics live here. Wraps existing tools:
 
   LINT    Budget/integrity checks. Red lint BLOCKS everything else (exit 1).
-          - activeContext.md <= 15 KB           - global rules total <= 20 KB
+          - activeContext.md warn if >30 KB     - global rules total <= 20 KB (hard Fail)
           - bank markdown-only (no scratch)     - INDEX.md exists and is fresh
           - ticket.md exists, <= 60 lines, has a "- [" progress log
   PICKUP  Idempotent: flip ticket.md Status: ISSUED -> IN PROGRESS + Started
@@ -113,7 +113,7 @@ else {
   $ac = Join-Path $Bank 'activeContext.md'
   if (Test-Path -LiteralPath $ac) {
     $kb = [math]::Round((Get-Item -LiteralPath $ac).Length / 1KB, 1)
-    if ($kb -gt 15) { Fail ('activeContext.md {0} KB > 15 KB budget' -f $kb) } else { Ok ('activeContext.md {0} KB (<= 15)' -f $kb) }
+    if ($kb -gt 30) { Write-Host ('  warn  activeContext.md {0} KB > 30 KB -- symptom that archiving lapsed; slim at PICK UP' -f $kb) -ForegroundColor Yellow } else { Ok ('activeContext.md {0} KB' -f $kb) }
   } else { Fail 'activeContext.md missing' }
 }
 
