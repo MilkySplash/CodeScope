@@ -2,9 +2,9 @@
 #
 # handoff.sh -- mechanizes the HAND OFF step of the Memory-Bank protocol.
 # Native bash port of handoff.ps1 (context-toolkit). LINT + PICKUP + ARCHIVE +
-# NEXT are pure bash (coreutils/grep/sed/find). INDEX/COMMIT delegate to the
-# still-pwsh _bank_index.ps1 / version.ps1 (project-toolkit, deferred in the
-# native-rewrite staging) until those are ported.
+# NEXT are pure bash (coreutils/grep/sed/find). INDEX prefers the native
+# _bank_index.sh (pwsh _bank_index.ps1 fallback); COMMIT still delegates to
+# version.ps1 (project-toolkit) until that is ported.
 #
 # Usage:
 #   ./handoff.sh -Bank <root>/memory-bank -LintOnly
@@ -15,7 +15,7 @@
 #   - activeContext.md size is a WARN at >30 KB (not a hard Fail) -- per the
 #     committed rules, bloat is a symptom to archive, not a byte-gate.
 #   - The global-rules 20 KB cap remains a hard Fail (Context-Budget rule 8).
-#   - INDEX/COMMIT shell out to pwsh for the not-yet-ported .ps1 tools.
+#   - INDEX is native (_bank_index.sh); only COMMIT still shells out to pwsh (version.ps1).
 
 set -uo pipefail
 
@@ -46,7 +46,7 @@ Usage: handoff.sh -Bank <memory-bank-dir> [options]
   -ForeignSchema   Foreign-schema bank (ACTIVE_CONTEXT.md); skip canonical checks.
   -TicketName N    Archive ticket.md -> archive/tickets/N.md
   -NextTicket N    Create new ticket.md skeleton (refuses if exists).
-  -Index           Regenerate INDEX.md (needs -Project; delegates to _bank_index.ps1).
+  -Index           Regenerate INDEX.md (needs -Project; native _bank_index.sh, pwsh .ps1 fallback).
   -Commit          Snapshot (needs -Project; delegates to version.ps1).
   -CommitMsg M     Commit message (default: handoff).
   -RulesDir D      Override rules dir (default: <repo>/Rules).
@@ -204,21 +204,35 @@ EOF
   fi
 fi
 
-# ---------------- INDEX (delegates to _bank_index.ps1 -- project-toolkit, deferred) ----------------
+# ---------------- INDEX (prefers native _bank_index.sh; pwsh _bank_index.ps1 fallback) ----------------
 if [[ $Index -eq 1 ]]; then
   if [[ -z "$Project" ]]; then
-    fail "-Index needs -Project (root containing _bank_index.ps1)"
-  elif ! command -v pwsh >/dev/null 2>&1; then
-    fail "-Index needs pwsh (to run the not-yet-ported _bank_index.ps1)"
+    fail "-Index needs -Project (root to index, and to locate the index script)"
   else
-    idxScript="$Project/_bank_index.ps1"
-    [[ ! -f "$idxScript" ]] && idxScript="$Project/build/_bank_index.ps1"
-    if [[ ! -f "$idxScript" ]]; then
-      fail "index script not found at $Project/_bank_index.ps1 or $Project/build/_bank_index.ps1"
-    elif pwsh "$idxScript" -BankPath "$Bank" >/dev/null 2>&1; then
-      ok "INDEX.md regenerated (via _bank_index.ps1)"
+    # Prefer a native bash generator: a stamped copy in the project, else the
+    # canonical sibling project-toolkit copy. Fall back to the pwsh .ps1.
+    prjTk="$(cd "$script_dir/../project-toolkit" 2>/dev/null && pwd)"
+    idxScript=""
+    for cand in "$Project/_bank_index.sh" "$Project/build/_bank_index.sh" \
+                "$prjTk/_bank_index.sh" "$Project/_bank_index.ps1" "$Project/build/_bank_index.ps1"; do
+      [[ -f "$cand" ]] && { idxScript="$cand"; break; }
+    done
+    if [[ -z "$idxScript" ]]; then
+      fail "index script not found (looked for _bank_index.sh/.ps1 in $Project, $Project/build, and project-toolkit)"
+    elif [[ "$idxScript" == *.sh ]]; then
+      if "$idxScript" -BankPath "$Bank" >/dev/null 2>&1; then
+        ok "INDEX.md regenerated (via _bank_index.sh)"
+      else
+        fail "index regeneration failed ($(basename "$idxScript"))"
+      fi
+    elif command -v pwsh >/dev/null 2>&1; then
+      if pwsh "$idxScript" -BankPath "$Bank" >/dev/null 2>&1; then
+        ok "INDEX.md regenerated (via _bank_index.ps1)"
+      else
+        fail "index regeneration failed ($(basename "$idxScript"))"
+      fi
     else
-      fail "index regeneration failed"
+      fail "-Index fallback needs pwsh (to run $(basename "$idxScript"))"
     fi
   fi
 fi
